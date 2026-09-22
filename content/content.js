@@ -92,6 +92,7 @@ const TOTP = {
     'input[name="mail"]',
     'input[type="email"]',
     'input[id*="username" i]',
+    'input[id*="login_field" i]',
     'input[id*="userid" i]',
     'input[id*="user_id" i]',
     'input[id*="login" i]',
@@ -182,6 +183,7 @@ const TOTP = {
         });
       } catch (e) {}
     }
+    console.log('username：', found)
     return found;
   }
 
@@ -690,6 +692,9 @@ const TOTP = {
         state.lastUsername ? `${state.lastUsername} → ${v}` : v);
       state.lastUsername = v;
       autoFillForUsername(v);
+    }else{
+      console.log('%c[Authenticator] 用户名未变更:', 'color:#667eea',
+        state.lastUsername ? `${state.lastUsername} → ${v}` : v);
     }
   }
 
