@@ -10,6 +10,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let timers = [];
   let currentTags = [];
+  let currentUsernames = [];
   let pendingImportText = '';
   let pendingImportFile = null;
   const popupFilter = { service: '', group: '', tag: '' };
@@ -124,7 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="account-header">
           <div>
             <div class="account-service">${escapeHtml(account.serviceName || '未命名')}</div>
-            <div class="account-username">${escapeHtml(account.username || '')}</div>
+            <div class="account-username">${escapeHtml(accountUsernamesOf(account).join(' / '))}</div>
             ${(account.loginUrl || account.sitePattern) ? `<div class="account-url">🔗 ${escapeHtml(account.loginUrl || account.sitePattern)}</div>` : ''}
             <div class="meta-tags">${groupHtml}${tagsHtml}</div>
           </div>
@@ -238,6 +239,136 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // ==================== 多用户名（用户名/账号可为手机号、邮箱、用户名等） ====================
+  function accountUsernamesOf(account) {
+    if (account && Array.isArray(account.usernames) && account.usernames.length) {
+      return account.usernames.map(u => String(u)).filter(Boolean);
+    }
+    return (account && account.username) ? [String(account.username)] : [];
+  }
+
+  function renderUsernames() {
+    const container = document.getElementById('usernamesContainer');
+    container.innerHTML = currentUsernames.map((u, i) => `
+      <span class="tag-chip" data-idx="${i}" title="双击编辑">
+        ${escapeHtml(u)}
+        <span class="tag-remove" data-idx="${i}">×</span>
+      </span>
+    `).join('');
+    container.querySelectorAll('.tag-remove').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(el.dataset.idx);
+        currentUsernames.splice(idx, 1);
+        renderUsernames();
+      });
+    });
+    container.querySelectorAll('.tag-chip').forEach(chip => {
+      chip.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startEditUsername(parseInt(chip.dataset.idx), chip);
+      });
+    });
+  }
+
+  function startEditUsername(idx, chip) {
+    if (!chip) return;
+    chip.classList.add('tag-chip-editing');
+    chip.innerHTML = '';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = currentUsernames[idx];
+    chip.appendChild(input);
+    input.focus();
+    input.select();
+
+    let done = false;
+    const commit = (save) => {
+      if (done) return;
+      done = true;
+      const v = input.value.trim();
+      if (save && v) {
+        const dup = currentUsernames.some((u, i) => i !== idx && u.toLowerCase() === v.toLowerCase());
+        if (dup) currentUsernames.splice(idx, 1);
+        else currentUsernames[idx] = v;
+      }
+      renderUsernames();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+    });
+    input.addEventListener('blur', () => commit(true));
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('dblclick', (e) => e.stopPropagation());
+  }
+
+  function addUsername(value) {
+    const v = String(value || '').trim();
+    if (!v) return;
+    if (currentUsernames.some(u => u.toLowerCase() === v.toLowerCase())) return;
+    currentUsernames.push(v);
+    renderUsernames();
+  }
+
+  function addUsernamesFromText(text) {
+    const parts = String(text || '').split(/[,，;；|]+/);
+    for (const p of parts) addUsername(p);
+  }
+
+  function collectUsernames() {
+    const input = document.getElementById('username');
+    const pending = (input && input.value || '').trim();
+    if (pending) {
+      addUsernamesFromText(pending);
+      input.value = '';
+    }
+    return [...currentUsernames];
+  }
+
+  function setupUsernameInput() {
+    const input = document.getElementById('username');
+    if (!input) return;
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addUsernamesFromText(input.value);
+        input.value = '';
+        const d = document.querySelector('[data-dropdown="usernames"]');
+        if (d) d.classList.add('hidden');
+      }
+    });
+
+    input.addEventListener('input', () => {
+      if (/[,，;；|]/.test(input.value)) {
+        addUsernamesFromText(input.value);
+        input.value = '';
+      }
+      showDropdown('usernames', input);
+    });
+
+    input.addEventListener('paste', (e) => {
+      const cd = e.clipboardData || window.clipboardData;
+      const text = cd ? cd.getData('text') : '';
+      if (text && /[,，;；|\n]/.test(text)) {
+        e.preventDefault();
+        addUsernamesFromText(text);
+        input.value = '';
+      }
+    });
+
+    input.addEventListener('focus', () => showDropdown('usernames', input));
+    input.addEventListener('blur', () => {
+      addUsernamesFromText(input.value);
+      input.value = '';
+      setTimeout(() => {
+        const d = document.querySelector('[data-dropdown="usernames"]');
+        if (d) d.classList.add('hidden');
+      }, 150);
+    });
+  }
+
   async function showDropdown(type, inputEl) {
     const dropdown = document.querySelector(`[data-dropdown="${type}"]`);
     let items = [];
@@ -247,6 +378,9 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (type === 'service') {
       const services = await StorageManager.getAllServices();
       items = services.map(s => s.name);
+    } else if (type === 'usernames') {
+      const usernames = await StorageManager.getAllUsernames();
+      items = usernames.map(u => u.name);
     } else {
       const tags = await StorageManager.getAllTags();
       items = tags.map(t => t.name);
@@ -269,6 +403,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const val = opt.dataset.value;
         if (type === 'group' || type === 'service') {
           inputEl.value = val;
+        } else if (type === 'usernames') {
+          addUsername(val);
+          inputEl.value = '';
         } else {
           if (!currentTags.find(t => t.toLowerCase() === val.toLowerCase())) {
             currentTags.push(val);
@@ -455,7 +592,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('editAccountId').value = '';
     addForm.reset();
     currentTags = [];
+    currentUsernames = [];
     renderTags();
+    renderUsernames();
     addModal.classList.remove('hidden');
   }
 
@@ -466,7 +605,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('addModalTitle').textContent = '编辑身份信息';
     document.getElementById('editAccountId').value = acc.id;
     document.getElementById('serviceName').value = acc.serviceName || '';
-    document.getElementById('username').value = acc.username || '';
+    document.getElementById('username').value = '';
+    currentUsernames = accountUsernamesOf(acc);
+    renderUsernames();
     document.getElementById('loginUrl').value = acc.loginUrl || '';
     document.getElementById('groupInput').value = acc.group || '';
     document.getElementById('secret').value = acc.secret || '';
@@ -496,7 +637,8 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     const id = document.getElementById('editAccountId').value;
     const serviceName = document.getElementById('serviceName').value.trim();
-    const username = document.getElementById('username').value.trim();
+    const usernames = collectUsernames();
+    const username = usernames[0] || '';
     const loginUrl = document.getElementById('loginUrl').value.trim();
     const group = document.getElementById('groupInput').value.trim();
     const secret = document.getElementById('secret').value.trim();
@@ -504,6 +646,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const digits = document.getElementById('digits').value;
     const period = document.getElementById('period').value;
     const optSelector = document.getElementById('optSelector').value.trim();
+
+    if (usernames.length === 0) {
+      showToast('请填写用户名/账号，用于登录页自动关联', 'error');
+      document.getElementById('username').focus();
+      return;
+    }
 
     if (!TOTP.isValidBase32(secret)) {
       showToast('密钥格式无效：Base32 只能包含 A-Z 与 2-7 字符', 'error');
@@ -522,7 +670,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const data = {
-      serviceName, username, loginUrl, secret,
+      serviceName, username, usernames, loginUrl, secret,
       issuer: serviceName, algorithm,
       digits: parseInt(digits), period: parseInt(period),
       group, tags: currentTags, optSelector
@@ -543,19 +691,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     addForm.reset();
     currentTags = [];
+    currentUsernames = [];
     renderTags();
+    renderUsernames();
     addModal.classList.add('hidden');
     renderAccounts();
   });
 
   setupTagInputs();
+  setupUsernameInput();
   setupFilterInputs();
 
   async function saveFormDraft() {
     const draft = {
       editAccountId: document.getElementById('editAccountId').value,
       serviceName: document.getElementById('serviceName').value,
-      username: document.getElementById('username').value,
+      usernames: collectUsernames(),
       loginUrl: document.getElementById('loginUrl').value,
       group: document.getElementById('groupInput').value,
       secret: document.getElementById('secret').value,
@@ -576,7 +727,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('editAccountId').value = draft.editAccountId || '';
     document.getElementById('serviceName').value = draft.serviceName || '';
-    document.getElementById('username').value = draft.username || '';
+    document.getElementById('username').value = '';
+    currentUsernames = (Array.isArray(draft.usernames) && draft.usernames.length)
+      ? [...draft.usernames]
+      : (draft.username ? [draft.username] : []);
+    renderUsernames();
     document.getElementById('loginUrl').value = draft.loginUrl || '';
     document.getElementById('groupInput').value = draft.group || '';
     document.getElementById('secret').value = draft.secret || '';

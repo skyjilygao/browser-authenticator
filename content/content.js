@@ -72,13 +72,20 @@ const TOTP = {
 (function () {
   'use strict';
 
+  // 用户名跨页缓存（按根域名），用于验证码输入框在下一页才出现的场景（如 GitHub 两步验证）
+  const USERNAME_CACHE_KEY = 'authenticator_username_cache';
+  const USERNAME_CACHE_TTL_AUTO = 10 * 60 * 1000;    // 自动延迟填充：缓存有效期 10 分钟
+  const USERNAME_CACHE_TTL_MANUAL = 30 * 60 * 1000;  // 双击手动填充：缓存有效期 30 分钟
+  const USERNAME_CACHE_MAX_DOMAINS = 20;
+
   const state = {
     accounts: [],
     settings: { autoFill: true },
     lastUsername: '',
     filledFields: new WeakSet(),
     filledCodes: new Map(),
-    pickingActive: false
+    pickingActive: false,
+    lastDelayedFillAt: 0
   };
 
   const USERNAME_SELECTORS = [
@@ -103,7 +110,9 @@ const TOTP = {
     'input[placeholder*="账号" i]',
     'input[placeholder*="邮箱" i]',
     'input[placeholder*="email" i]',
-    'input[placeholder*="username" i]'
+    'input[placeholder*="username" i]',
+    '//*[@id="identifierId"]'
+    
   ];
 
   const OTP_SELECTORS = [
@@ -189,6 +198,65 @@ const TOTP = {
 
   function findUsernameInputs() {
     return findInputs(USERNAME_SELECTORS);
+  }
+
+  function accountUsernames(account) {
+    if (!account) return [];
+    if (Array.isArray(account.usernames) && account.usernames.length) {
+      return account.usernames.map(u => String(u).trim()).filter(Boolean);
+    }
+    const single = account.username || account.account || '';
+    return single ? [String(single).trim()] : [];
+  }
+
+  // 有些站点（如 Google 账号选择页）没有用户名输入框，只有一个可点击的账号元素，
+  // 其 class/jsname 随机，但会带 data-email / data-identifier 等语义属性。
+  const ACCOUNT_ELEMENT_ATTRS = ['data-email', 'data-identifier', 'data-username', 'data-account', 'data-login'];
+  // 仅这些 Google 专用属性会被「自动」采用；其余属性只在用户点击时采用，避免误判
+  const ACCOUNT_AUTO_ATTRS = ['data-email', 'data-identifier'];
+  const ACCOUNT_ELEMENT_SELECTOR = ACCOUNT_ELEMENT_ATTRS.map(a => '[' + a + ']').join(',');
+
+  function getAccountElementValue(el) {
+    if (!el || !el.getAttribute) return '';
+    for (const attr of ACCOUNT_ELEMENT_ATTRS) {
+      const v = el.getAttribute(attr);
+      if (v && v.trim()) return v.trim();
+    }
+    return '';
+  }
+
+  function getAccountElements() {
+    const out = [];
+    try {
+      document.querySelectorAll(ACCOUNT_ELEMENT_SELECTOR).forEach(el => {
+        const value = getAccountElementValue(el);
+        if (!value) return;
+        if (!el.getClientRects || el.getClientRects().length === 0) return;
+        out.push({ el, value });
+      });
+    } catch (e) {}
+    return out;
+  }
+
+  function setupAccountElementListeners() {
+    const items = getAccountElements();
+    // 页面上只有一个候选账号（如 Google「上次登录账号」）且尚未识别到用户名时，直接采用
+    if (items.length === 1 && !state.lastUsername) {
+      const { el, value } = items[0];
+      const trusted = ACCOUNT_AUTO_ATTRS.some(a => el.hasAttribute && el.hasAttribute(a));
+      if (trusted) {
+        console.log('[Authenticator] 通过账号元素识别用户名:', value);
+        handleUsernameChange(value);
+      }
+    }
+    for (const { el, value } of items) {
+      if (state.filledFields.has(el)) continue;
+      state.filledFields.add(el);
+      el.addEventListener('click', () => {
+        console.log('[Authenticator] 点击账号元素:', value);
+        handleUsernameChange(value);
+      }, true);
+    }
   }
 
   function findOtpInputs() {
@@ -429,6 +497,78 @@ const TOTP = {
     return parts.slice(-2).join('.');
   }
 
+  function storageLocalGet(key) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(key, (result) => resolve(result || {}));
+      } catch (e) { resolve({}); }
+    });
+  }
+
+  function storageLocalSet(obj) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.set(obj, () => resolve());
+      } catch (e) { resolve(); }
+    });
+  }
+
+  function cacheDomainKey() {
+    return extractRootDomain(location.hostname) || location.hostname;
+  }
+
+  async function saveUsernameCache(username) {
+    const v = String(username || '').trim();
+    if (!v) return;
+    try {
+      const result = await storageLocalGet(USERNAME_CACHE_KEY);
+      const data = (result && result[USERNAME_CACHE_KEY]) || {};
+      data[cacheDomainKey()] = {
+        username: v,
+        hostname: location.hostname,
+        savedAt: Date.now()
+      };
+      const entries = Object.entries(data);
+      if (entries.length > USERNAME_CACHE_MAX_DOMAINS) {
+        entries.sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0));
+        const trimmed = {};
+        for (const [k, val] of entries.slice(0, USERNAME_CACHE_MAX_DOMAINS)) trimmed[k] = val;
+        await storageLocalSet({ [USERNAME_CACHE_KEY]: trimmed });
+      } else {
+        await storageLocalSet({ [USERNAME_CACHE_KEY]: data });
+      }
+      console.log('[Authenticator] 已缓存域名用户名:', cacheDomainKey(), v);
+    } catch (e) {
+      console.warn('[Authenticator] 缓存用户名失败:', e && e.message);
+    }
+  }
+
+  async function loadUsernameCache(ttl) {
+    try {
+      const result = await storageLocalGet(USERNAME_CACHE_KEY);
+      const data = (result && result[USERNAME_CACHE_KEY]) || {};
+      const entry = data[cacheDomainKey()];
+      if (!entry || !entry.username) return '';
+      if (ttl && Date.now() - (entry.savedAt || 0) > ttl) return '';
+      return entry.username;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function isOtpInput(el) {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+    for (const sel of OTP_SELECTORS) {
+      try { if (el.matches(sel)) return true; } catch (e) {}
+    }
+    for (const a of state.accounts) {
+      const s = (a.optSelector || '').trim();
+      if (!s) continue;
+      try { if (el.matches(s)) return true; } catch (e) {}
+    }
+    return false;
+  }
+
   function matchUrl(accountUrlPattern, currentUrl, currentHostname) {
     if (!accountUrlPattern) return false;
     const pattern = String(accountUrlPattern).trim().toLowerCase();
@@ -482,11 +622,10 @@ const TOTP = {
     console.log('当前页面 URL:', currentUrl);
     console.log('当前 hostname:', currentHost);
 
-    const sameUser = state.accounts.filter(a =>
-      a.username && a.username.toLowerCase().trim() === lower
-    );
+    const sameUser = state.accounts.filter(a => accountUsernames(a).some(u => u.toLowerCase() === lower));
     console.log(`按用户名匹配到 ${sameUser.length} 个账号:`, sameUser.map(a => ({
       id: a.id, serviceName: a.serviceName, username: a.username,
+      usernames: accountUsernames(a),
       loginUrl: a.loginUrl || a.sitePattern || ''
     })));
 
@@ -522,8 +661,10 @@ const TOTP = {
     return result;
   }
 
-  function fillInput(input, value) {
-    if (!input || state.filledCodes.get(input) === value) return;
+  function fillInput(input, value, opts) {
+    if (!input) return;
+    const force = !!(opts && opts.force);
+    if (!force && state.filledCodes.get(input) === value) return;
     input.value = value;
     state.filledCodes.set(input, value);
 
@@ -535,26 +676,28 @@ const TOTP = {
       if (typeof input.onchange === 'function') input.onchange({ target: input });
     } catch (e) {}
 
-    showFillBadge(input);
+    showFillBadge(input, (opts && opts.badge) || '🔐 已自动填充', !!(opts && opts.error));
   }
 
-  function showFillBadge(input) {
+  function showFillBadge(input, text, isError) {
     try {
       const rect = input.getBoundingClientRect();
       const badge = document.createElement('div');
-      badge.textContent = '🔐 已自动填充';
+      badge.textContent = text || '🔐 已自动填充';
       badge.style.cssText = `
         position: fixed;
         top: ${rect.top + window.scrollY - 26}px;
         left: ${rect.left + window.scrollX}px;
-        background: linear-gradient(135deg, #10b981, #059669);
+        background: ${isError
+          ? 'linear-gradient(135deg, #ef4444, #dc2626)'
+          : 'linear-gradient(135deg, #10b981, #059669)'};
         color: white;
         padding: 3px 10px;
         border-radius: 6px;
         font-size: 11px;
         font-family: -apple-system, sans-serif;
         z-index: 2147483647;
-        box-shadow: 0 2px 8px rgba(16,185,129,0.4);
+        box-shadow: 0 2px 8px ${isError ? 'rgba(239,68,68,0.4)' : 'rgba(16,185,129,0.4)'};
         pointer-events: none;
         opacity: 0;
         transition: opacity 0.3s, transform 0.3s;
@@ -646,6 +789,82 @@ const TOTP = {
     }, 800);
   }
 
+  // ==================== 延迟填充（跨页用户名缓存） ====================
+  // 场景：用户名/密码页与验证码页不在同一页面（如 GitHub），
+  // 在验证码页检测到 OTP 输入框时，使用同域名下最近缓存的用户名自动填充。
+  let delayedFillTimer = null;
+
+  function scheduleDelayedFillCheck() {
+    if (delayedFillTimer) return;
+    delayedFillTimer = setTimeout(async () => {
+      delayedFillTimer = null;
+      try {
+        if (!state.settings.autoFill) return;
+        const otpInputs = findOtpInputs();
+        if (otpInputs.length === 0) return;
+        if (otpInputs.every(i => state.filledCodes.has(i))) return;
+        // 页面上仍存在可见的用户名输入框时，等待用户输入用户名走正常流程
+        if (findUsernameInputs().length > 0) return;
+        if (Date.now() - state.lastDelayedFillAt < 1500) return;
+        state.lastDelayedFillAt = Date.now();
+
+        const username = state.lastUsername || await loadUsernameCache(USERNAME_CACHE_TTL_AUTO);
+        if (!username) {
+          console.log('[Authenticator] 检测到验证码输入框，但本页与缓存中均无用户名，暂不填充');
+          return;
+        }
+        console.log('%c[Authenticator] 延迟填充：检测到验证码输入框，使用用户名', 'color:#667eea;font-weight:bold', username);
+        if (!state.lastUsername) state.lastUsername = username;
+        autoFillForUsername(username);
+      } catch (e) {
+        console.warn('[Authenticator] 延迟填充检查失败:', e && e.message);
+      }
+    }, 300);
+  }
+
+  // ==================== 双击填充/刷新 ====================
+  // 场景：未自动识别、或已填充但验证码过期未及时登录，
+  // 双击验证码输入框即可重新生成最新验证码并强制填充。
+  function setupDblClickFill() {
+    document.addEventListener('dblclick', (e) => {
+      const target = e.target;
+      if (!target || (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA')) return;
+      if (!isOtpInput(target)) return;
+      refillOtpOnDblClick(target);
+    }, true);
+  }
+
+  async function refillOtpOnDblClick(input) {
+    console.log('%c[Authenticator] 双击填充触发', 'color:#667eea;font-weight:bold', { url: location.href });
+    const username = state.lastUsername || await loadUsernameCache(USERNAME_CACHE_TTL_MANUAL);
+    if (!username) {
+      showFillBadge(input, '🔐 双击填充失败：未找到用户名（请先在登录页输入用户名）', true);
+      return;
+    }
+    const matches = findAccountsByUsername(username);
+    if (matches.length === 0) {
+      showFillBadge(input, '🔐 双击填充失败：没有与「' + username + '」匹配的账号', true);
+      return;
+    }
+    // 优先使用 optSelector 恰好命中该输入框的账号
+    const account = matches.find(a => {
+      const s = (a.optSelector || '').trim();
+      if (!s) return false;
+      try { return input.matches(s); } catch (e) { return false; }
+    }) || matches[0];
+    try {
+      const code = await TOTP.generateTOTP(account.secret, {
+        digits: parseInt(account.digits) || 6,
+        period: parseInt(account.period) || 30
+      });
+      console.log('%c[Authenticator] 双击填充新验证码', 'color:#10b981;font-weight:bold',
+        { serviceName: account.serviceName, username: account.username, code });
+      fillInput(input, code, { force: true, badge: '🔐 已刷新验证码' });
+    } catch (e) {
+      showFillBadge(input, '🔐 双击填充失败：' + (e && e.message), true);
+    }
+  }
+
   function setupUsernameListeners() {
     const inputs = findUsernameInputs();
     for (const input of inputs) {
@@ -663,6 +882,7 @@ const TOTP = {
         handleUsernameChange(e.target.value);
       });
     }
+    setupAccountElementListeners();
   }
 
   function setupGlobalClickListener() {
@@ -691,6 +911,7 @@ const TOTP = {
       console.log('%c[Authenticator] 用户名变更:', 'color:#667eea',
         state.lastUsername ? `${state.lastUsername} → ${v}` : v);
       state.lastUsername = v;
+      saveUsernameCache(v);
       autoFillForUsername(v);
     }else{
       console.log('%c[Authenticator] 用户名未变更:', 'color:#667eea',
@@ -701,6 +922,7 @@ const TOTP = {
   function observeDOM() {
     const observer = new MutationObserver(() => {
       setupUsernameListeners();
+      scheduleDelayedFillCheck();
     });
     observer.observe(document.documentElement, {
       childList: true,
@@ -741,8 +963,10 @@ const TOTP = {
       { url: location.href, autoFill: state.settings.autoFill, accountsCount: state.accounts.length });
     setupUsernameListeners();
     setupGlobalClickListener();
+    setupDblClickFill();
     observeDOM();
     setupMessageListener();
+    scheduleDelayedFillCheck();
   }
 
   if (document.readyState === 'loading') {

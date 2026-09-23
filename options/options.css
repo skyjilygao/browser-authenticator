@@ -545,6 +545,22 @@ form {
   opacity: 1;
 }
 
+.tag-chip-editing {
+  padding: 2px 8px;
+}
+
+.tag-chip-editing input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  width: 180px;
+  padding: 0;
+}
+
 .mini-tag {
   display: inline-block;
   padding: 2px 7px;

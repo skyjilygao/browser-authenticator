@@ -146,6 +146,21 @@ const StorageManager = {
     }
   },
 
+  _accountUsernames(account) {
+    if (!account) return [];
+    if (Array.isArray(account.usernames) && account.usernames.length) {
+      return account.usernames.map(u => String(u).trim()).filter(Boolean);
+    }
+    const single = account.username || account.account || '';
+    return single ? [String(single).trim()] : [];
+  },
+
+  _hasUsername(account, username) {
+    const target = String(username || '').trim().toLowerCase();
+    if (!target) return false;
+    return this._accountUsernames(account).some(u => u.toLowerCase() === target);
+  },
+
   async findAccountsByUsername(username, url) {
     const accounts = await this.getAccounts();
     console.groupCollapsed('%c[Authenticator BG] findAccountsByUsername', 'color:#667eea;font-weight:bold');
@@ -157,9 +172,7 @@ const StorageManager = {
       return [];
     }
     const lower = username.toLowerCase().trim();
-    const sameUser = accounts.filter(a =>
-      a.username && a.username.toLowerCase().trim() === lower
-    );
+    const sameUser = accounts.filter(a => this._hasUsername(a, lower));
     console.log(`按用户名匹配到 ${sameUser.length} 个账号:`,
       sameUser.map(a => ({ id: a.id, serviceName: a.serviceName, loginUrl: a.loginUrl || a.sitePattern || '' })));
     if (sameUser.length === 0) { console.groupEnd(); return []; }

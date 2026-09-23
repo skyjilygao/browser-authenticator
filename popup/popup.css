@@ -469,6 +469,22 @@ form {
   opacity: 1;
 }
 
+.tag-chip-editing {
+  padding: 2px 8px;
+}
+
+.tag-chip-editing input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  width: 150px;
+  padding: 0;
+}
+
 .account-url {
   font-size: 11px;
   color: #667eea;

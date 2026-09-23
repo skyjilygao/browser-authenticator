@@ -1,5 +1,6 @@
 let timers = [];
 let currentTags = [];
+let currentUsernames = [];
 const optFilter = { service: '', group: '', tag: '' };
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -8,6 +9,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   await renderGroupsAndTags();
   bindEvents();
   setupTagInputs();
+  setupUsernameInput();
   setupFilterInputs();
 });
 
@@ -291,7 +293,7 @@ async function renderAccounts() {
         <div class="cell-tags">${tagsHtml}</div>
       </td>
       <td><strong>${escapeHtml(acc.serviceName)}</strong></td>
-      <td>${escapeHtml(acc.username)}</td>
+      <td>${escapeHtml(accountUsernamesOf(acc).join(' / '))}</td>
       <td>${acc.digits || 6}位</td>
       <td>${acc.period || 30}秒</td>
       <td>
@@ -390,6 +392,135 @@ function renderOptTags() {
   });
 }
 
+// ==================== 多用户名（用户名/账号可为手机号、邮箱、用户名等） ====================
+function accountUsernamesOf(account) {
+  if (account && Array.isArray(account.usernames) && account.usernames.length) {
+    return account.usernames.map(u => String(u)).filter(Boolean);
+  }
+  return (account && account.username) ? [String(account.username)] : [];
+}
+
+function renderOptUsernames() {
+  const container = document.getElementById('optUsernamesContainer');
+  container.innerHTML = currentUsernames.map((u, i) => `
+    <span class="tag-chip" data-idx="${i}" title="双击编辑">
+      ${escapeHtml(u)}
+      <span class="tag-remove" data-idx="${i}">×</span>
+    </span>
+  `).join('');
+  container.querySelectorAll('.tag-remove').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      currentUsernames.splice(parseInt(el.dataset.idx), 1);
+      renderOptUsernames();
+    });
+  });
+  container.querySelectorAll('.tag-chip').forEach(chip => {
+    chip.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      startEditOptUsername(parseInt(chip.dataset.idx), chip);
+    });
+  });
+}
+
+function startEditOptUsername(idx, chip) {
+  if (!chip) return;
+  chip.classList.add('tag-chip-editing');
+  chip.innerHTML = '';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = currentUsernames[idx];
+  chip.appendChild(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const commit = (save) => {
+    if (done) return;
+    done = true;
+    const v = input.value.trim();
+    if (save && v) {
+      const dup = currentUsernames.some((u, i) => i !== idx && u.toLowerCase() === v.toLowerCase());
+      if (dup) currentUsernames.splice(idx, 1);
+      else currentUsernames[idx] = v;
+    }
+    renderOptUsernames();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+  });
+  input.addEventListener('blur', () => commit(true));
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('dblclick', (e) => e.stopPropagation());
+}
+
+function addOptUsername(value) {
+  const v = String(value || '').trim();
+  if (!v) return;
+  if (currentUsernames.some(u => u.toLowerCase() === v.toLowerCase())) return;
+  currentUsernames.push(v);
+  renderOptUsernames();
+}
+
+function addOptUsernamesFromText(text) {
+  const parts = String(text || '').split(/[,，;；|]+/);
+  for (const p of parts) addOptUsername(p);
+}
+
+function collectOptUsernames() {
+  const input = document.getElementById('username');
+  const pending = (input && input.value || '').trim();
+  if (pending) {
+    addOptUsernamesFromText(pending);
+    input.value = '';
+  }
+  return [...currentUsernames];
+}
+
+function setupUsernameInput() {
+  const input = document.getElementById('username');
+  if (!input) return;
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addOptUsernamesFromText(input.value);
+      input.value = '';
+      const d = document.querySelector('[data-dropdown="opt-usernames"]');
+      if (d) d.classList.add('hidden');
+    }
+  });
+
+  input.addEventListener('input', () => {
+    if (/[,，;；|]/.test(input.value)) {
+      addOptUsernamesFromText(input.value);
+      input.value = '';
+    }
+    showOptDropdown('opt-usernames', input);
+  });
+
+  input.addEventListener('paste', (e) => {
+    const cd = e.clipboardData || window.clipboardData;
+    const text = cd ? cd.getData('text') : '';
+    if (text && /[,，;；|\n]/.test(text)) {
+      e.preventDefault();
+      addOptUsernamesFromText(text);
+      input.value = '';
+    }
+  });
+
+  input.addEventListener('focus', () => showOptDropdown('opt-usernames', input));
+  input.addEventListener('blur', () => {
+    addOptUsernamesFromText(input.value);
+    input.value = '';
+    setTimeout(() => {
+      const d = document.querySelector('[data-dropdown="opt-usernames"]');
+      if (d) d.classList.add('hidden');
+    }, 150);
+  });
+}
+
 async function showOptDropdown(type, inputEl) {
   const dropdown = document.querySelector(`[data-dropdown="${type}"]`);
   if (!dropdown) return;
@@ -400,6 +531,9 @@ async function showOptDropdown(type, inputEl) {
   } else if (type === 'opt-service') {
     const services = await StorageManager.getAllServices();
     items = services.map(s => s.name);
+  } else if (type === 'opt-usernames') {
+    const usernames = await StorageManager.getAllUsernames();
+    items = usernames.map(u => u.name);
   } else {
     const tags = await StorageManager.getAllTags();
     items = tags.map(t => t.name);
@@ -421,6 +555,9 @@ async function showOptDropdown(type, inputEl) {
       const val = opt.dataset.value;
       if (type === 'opt-group' || type === 'opt-service') {
         inputEl.value = val;
+      } else if (type === 'opt-usernames') {
+        addOptUsername(val);
+        inputEl.value = '';
       } else if (type === 'opt-tags') {
         if (!currentTags.find(t => t.toLowerCase() === val.toLowerCase())) {
           currentTags.push(val);
@@ -596,7 +733,9 @@ function openAddModal() {
   document.getElementById('accountForm').reset();
   document.getElementById('accountId').value = '';
   currentTags = [];
+  currentUsernames = [];
   renderOptTags();
+  renderOptUsernames();
   document.getElementById('accountModal').classList.remove('hidden');
 }
 
@@ -604,7 +743,9 @@ function openEditModal(acc) {
   document.getElementById('modalTitle').textContent = '编辑身份信息';
   document.getElementById('accountId').value = acc.id;
   document.getElementById('serviceName').value = acc.serviceName || '';
-  document.getElementById('username').value = acc.username || '';
+  document.getElementById('username').value = '';
+  currentUsernames = accountUsernamesOf(acc);
+  renderOptUsernames();
   document.getElementById('optGroup').value = acc.group || '';
   document.getElementById('secret').value = acc.secret || '';
   document.getElementById('algorithm').value = acc.algorithm || 'SHA-1';
@@ -639,6 +780,12 @@ async function handleAccountSubmit(e) {
     loginUrl: document.getElementById('sitePattern').value.trim(),
     optSelector: document.getElementById('optSelector').value.trim()
   };
+
+  if (usernames.length === 0) {
+    showToast('请填写用户名/账号，用于登录页自动关联', 'error');
+    document.getElementById('username').focus();
+    return;
+  }
 
   if (!TOTP.isValidBase32(secret)) {
     showToast('密钥格式无效：仅允许 A-Z 与 2-7 字符（长度不限）', 'error');

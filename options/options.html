@@ -176,7 +176,12 @@
         </div>
         <div class="form-group">
           <label>用户名/账号 *</label>
-          <input type="text" id="username" required placeholder="关联登录时的用户名，用于自动匹配">
+          <div class="tags-container" id="optUsernamesContainer"></div>
+          <div class="tag-input-wrapper" data-for="opt-usernames">
+            <input type="text" id="username" placeholder="输入用户名/邮箱/手机号，回车或逗号分隔添加多个" autocomplete="off">
+            <div class="tag-dropdown hidden" data-dropdown="opt-usernames"></div>
+          </div>
+          <p class="input-hint">同一服务可用多个登录账号（手机号、邮箱、用户名等），逗号/分号或回车添加，登录时匹配任意一个即可。双击标签可编辑</p>
         </div>
         <div class="form-group">
           <label>分组</label>
