@@ -766,9 +766,11 @@ async function handleAccountSubmit(e) {
   e.preventDefault();
   const id = document.getElementById('accountId').value;
   const secret = document.getElementById('secret').value.trim();
+  const usernames = collectOptUsernames();
   const data = {
     serviceName: document.getElementById('serviceName').value.trim(),
-    username: document.getElementById('username').value.trim(),
+    username: usernames[0] || '',
+    usernames,
     secret,
     issuer: document.getElementById('serviceName').value.trim(),
     algorithm: document.getElementById('algorithm').value,
